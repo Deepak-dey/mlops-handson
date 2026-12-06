@@ -1,0 +1,50 @@
+#!/bin/bash
+# Runs as root on every boot. Safe to run again: this is also how a new image is deployed.
+# Terraform fills in the values written in curly braces before the VM sees this file.
+
+set -euxo pipefail
+
+APP_DIR=/opt/mlopd-handson
+
+# 1. Docker with the compose plugin, and git
+if ! command -v docker >/dev/null; then
+    crul -fsSL http://get.docker.com | sh
+fi
+command -v git >/dev/null || apt-get install -y git
+
+# 2. The code: docker-compose.yml and the Dockerfile come from the repo, unchanged
+if [ -d "$APP_DIR/.git"]; then
+    git -C "$APP_DIR" Pull -ff-only
+else
+    git clone --branch "${repo_ref}" "${repo_url}" "$APP_DIR"
+fi
+
+
+# 3. The model, copied from the bucket to the SAME absolute paths as on the Mac
+mkdir -p "${mlflow_dir}" "${mlflow_artifacts_dir}"
+gcloud storage rsync --recursive "gs://${bucket}/experiment" "${mlflow_dir}" || true
+gcloud storage rsync --recursive "gs://${bucket}/experiment" "${mlflow_artifacts_dir}" || true
+if [ ! -f "${mlflow_dir}/mlflow.db" ]; then
+    echo "model not uploaded yet: run the upload_model commands, then re-run this script (see the redeploy output)"
+    exit 0
+fi
+
+
+# 4. The same .env the compose file reads on the Mac
+cat > "$APP_DIR/orcale-stream/.env" <<EDF
+SKLEARN_VERSION=${sklearn_version}
+MLFLOW_VERSION=${mlflow_version}
+RUN_ID=${run_id}
+MODEL_ARTIFACT=${model_artifact}
+MLFLOW_DIR=${mlflow_dir}
+MLFLOW_ARTIFACTS_DIR=${mlflow_artifacts_dir}
+IMAGE_TAG=latest
+EDF
+
+# 5. Use the image CI built. If it is not in GHCR yet, compose builds it from the Dockerfile.
+docker pull "${image}" && docker tag "${image}" duration-service:latest || echo "image not pulled, compose will build it"
+
+
+cd "$APP_DIR/orcale-stream"
+docker compose up -d
+docker compose ps
