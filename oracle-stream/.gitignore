@@ -6,3 +6,8 @@ model/
 .coverage
 __pycache__/
 *.py[cod]
+
+.terraform/
+*.tfstate
+*.tfstate.*
+terraform.tfvars
