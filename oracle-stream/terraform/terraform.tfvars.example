@@ -1,0 +1,7 @@
+# Copy to terraform.tfvars (that file is git-ignored) and fill in:  cp terraform.tfvars.example terraform.tfvars
+project_id = "gcp_project_id"
+run_id = "d752c1c1986142bdb1586baa1af92ebf"
+
+# Everything else has a default in variables.tf. Override only what you need, for example:
+# machine_type = "e2-standard-2"
+# repo_ref     = "main"
