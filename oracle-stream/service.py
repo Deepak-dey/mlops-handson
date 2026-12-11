@@ -1,9 +1,9 @@
 """FastAPI service: your /predict endpoint plus the Kafka streaming scorer, in one process.
- 
+
     POST /predict   one ride in, one duration out (what your Flask app did)
     GET  /health    model version and how many rides the stream has scored
     background      reads the `rides` topic, writes the `predictions` topic
- 
+
 Run:
     export RUN_ID=<mlflow run id>
     export MLFLOW_TRACKING_URI=sqlite:////absolute/path/to/mlflow.db   # or http://127.0.0.1:5000
