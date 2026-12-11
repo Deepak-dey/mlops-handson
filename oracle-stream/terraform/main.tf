@@ -20,7 +20,7 @@ resource "google_storage_bucket" "model" {
   depends_on = [google_project_service.apis]
 }
 
- 
+
 resource "google_service_account" "vm" {
   account_id   = "duration-vm"
   display_name = "duration-stream VM"
