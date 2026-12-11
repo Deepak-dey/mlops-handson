@@ -84,7 +84,7 @@ def load_service(monkeypatch, tiny_model):
         if kafka is not None:
             monkeypatch.setitem(sys.modules, "confluent_kafka", kafka)
         
-        spec = importlib.util.spec_from_file_location("service_under_test",ROOT/"Service.py")
+        spec = importlib.util.spec_from_file_location("service_under_test",ROOT/"service.py")
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
         return module
