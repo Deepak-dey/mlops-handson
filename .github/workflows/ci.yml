@@ -1,0 +1,103 @@
+# CI for the streaming service. This file must live in the REPOSITORY ROOT: .github/workflows/
+# (GitHub does not read a .github folder inside oracle-stream/).
+#
+#   python     ruff over every .py file in the repo
+#   stream     black, isort, pylint, pytest (same commands as tests/run_checks.sh, without the docker stack)
+#   docker     builds both images; pushes them to GHCR only on a push to main
+#   terraform  fmt and validate for oracle-stream/terraform
+
+name: Stream CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+env:
+  # same versions as in .env: the model must be loaded with the versions that trained it
+  SKLEARN_VERSION: "1.5.1"
+  MLFLOW_VERSION: "3.17.2"
+
+jobs:
+  # every .py file in the repo: syntax errors and undefined names (notebooks are skipped)
+  python:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install ruff
+      - run: ruff check --select E9,F63,F7,F82 --extend-exclude '*.ipynb' .
+
+  # the stream service: same checks as tests/run_checks.sh, without the docker stack
+  stream:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: oracle-stream
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install confluent-kafka fastapi "uvicorn[standard]" httpx pytest black isort pylint "scikit-learn==$SKLEARN_VERSION" "mlflow==$MLFLOW_VERSION"
+      - run: black --check service.py
+      - run: isort --profile black --check service.py
+      - run: pylint --fail-under=8 service.py
+      - run: pytest -v
+
+  # builds both images; pushes them to GHCR only on a push to main
+  docker:
+    needs: [python, stream]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      matrix:
+        include:
+          - name: duration-service
+            context: oracle-stream
+          - name: duration-prediction
+            context: deployment/web-service
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - if: github.event_name == 'push'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/deepak-dey/${{ matrix.name }}
+          tags: |
+            type=raw,value={{ date 'YYYYMMDD-HHmm' tz='Asia/Kolkata'}}-${{ github.run_number}}
+            type=raw,value=latest,enable={{is_default_branch}}
+      - uses: docker/build-push-action@v5
+        with:
+          context: ${{ matrix.context}}
+          push: ${{ github.event_name == 'push'}}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          build-args: |
+            SKLEARN_VERSION=${{ env.SKLEARN_VERSION }}
+            MLFLOW_VERSION=${{ env.MLFLOW_VERSION }}
+          cache-from: type=gha,scope=${{ matrix.name }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.name }}
+
+  # needs the folder oracle-stream/terraform in the repo
+  terraform:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: oracle-stream/terraform
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+      - run: terraform fmt -check -recursive
+      - run: terraform init -backend=false
+      - run: terraform validate
