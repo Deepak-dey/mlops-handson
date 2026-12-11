@@ -14,7 +14,7 @@ Building the foundational automation pipeline for traditional machine learning.
 - **Experiment Tracking & Model Management:** MLflow for logging runs, comparing metrics, and managing the best model.
 - **Workflow Orchestration:** Prefect flows for scheduled batch scoring.
 - **CI/CD Pipelines:** Automated testing for data, code, and model artifacts.
-- **Deployment:** Online serving with Flask and Docker, offline batch scoring with Prefect, streaming scoring with Kafka (Redpanda) and FastAPI, and the streaming service on a local Kubernetes cluster with load balancing.
+- **Deployment:** Online serving with Flask and Docker, offline batch scoring with Prefect, streaming scoring with Kafka (Redpanda) and FastAPI, the streaming service on a local Kubernetes cluster with load balancing, and CI/CD with GitHub Actions plus Terraform on Google Cloud.
 - **Monitoring:** Evidently reports for prediction drift and data quality, with daily reports tracked in a local Evidently dashboard. Automated retraining triggers come next.
 
 ### 🤖 Phase 2: LLMOps (Upcoming)
@@ -49,7 +49,7 @@ Applying AI to optimize system operations and infrastructure.
 - **Testing:** pytest (fakes for MLflow, Kafka and Postgres), FastAPI TestClient
 - **Code quality:** black, isort, pylint
 - **Dependency Management:** Pipenv
-- **DevOps & Deployment:** Docker, Docker Compose, Make, Kubernetes (Docker Desktop, `kubectl`), GitHub Actions
+- **DevOps & Deployment:** Docker, Docker Compose, Make, Kubernetes (Docker Desktop, `kubectl`), GitHub Actions, Terraform, Google Cloud (Compute Engine, Cloud Storage)
 
 ## 📈 Current Progress Tracker
 
@@ -83,10 +83,13 @@ Applying AI to optimize system operations and infrastructure.
 - [ ] Phase 1: `/health` shows `streaming: true`, then `make predict`, `make send` and `make results` work, then `make checks` is clean
 - [x] Phase 1: Kubernetes manifests for the stream stack in `k8s/` (`redpanda.yaml`, `topics.yaml`, `service.yaml`: 3 copies of `service` behind one `LoadBalancer` Service) and `k8s-*` Makefile targets
 - [ ] Phase 1: `k8s/topics.yaml` in place, first `make k8s-up` on Docker Desktop, then check HTTP balancing (`make k8s-lb`) and the partition split (`make k8s-group`, `make k8s-scale N=1`)
-- [ ] Phase 1: Deploy the streaming stack to the Oracle Cloud free tier (written up, not deployed: no free Arm capacity yet)
+- [x] Phase 1: Dropped Oracle Cloud (no free Arm capacity); Google Cloud account with the $300 trial credit created
+- [x] Phase 1: Terraform files for Google Cloud in `oracle-stream/terraform/` (bucket, service account, firewall, VM with a startup script that runs the compose stack)
+- [ ] Phase 1: First `terraform apply`, model uploaded to the bucket, `/health` shows `streaming: true` on the VM, then `terraform destroy` when done
 - [x] Phase 1: Ran the Grafana of the monitoring stack and built a test graph by hand (exploration only, not a production dashboard)
 - [ ] Phase 1: Production Grafana dashboard on the metrics table, saved as JSON in `dashboards/` and not only built in the UI
-- [ ] Phase 1: CI/CD with GitHub Actions
+- [x] Phase 1: GitHub Actions workflow `ci.yml` written (python check, stream tests, Docker build and GHCR push for two images, Terraform validate)
+- [ ] Phase 1: `ci.yml` in `.github/workflows/` of the repo root (not in `oracle-stream/`), first green run in the Actions tab, GHCR packages set to Public
 - [ ] Phase 2: Core LLM pipeline implementation
 - [ ] Phase 3: Telemetry and log collection setup
 
@@ -1429,6 +1432,7 @@ oracle-stream/
 │   ├── redpanda.yaml          # Redpanda Deployment + Service named `redpanda`
 │   ├── topics.yaml            # one-shot Job: creates `rides` and `predictions`
 │   └── service.yaml           # 3 copies of service.py + LoadBalancer Service (filled in by `make k8s-up`)
+├── terraform/                 # Google Cloud: versions.tf, variables.tf, main.tf, outputs.tf, startup.sh.tftpl, terraform.tfvars.example
 ├── .env.example               # copy to .env: RUN_ID, MODEL_ARTIFACT, versions, MLFLOW_DIR, MLFLOW_ARTIFACTS_DIR
 └── tests/
     ├── conftest.py            # fake MLflow, fake Kafka, tiny model
@@ -1436,6 +1440,8 @@ oracle-stream/
     ├── test_service_http.py   # FastAPI endpoints (needs fastapi + httpx)
     └── run_checks.sh          # up, ps, black, isort, pylint, pytest
 ```
+
+The CI workflow is **not** in this folder: it lives at `.github/workflows/ci.yml` in the repository root (see "CI/CD with GitHub Actions").
 
 The tests expect `service.py` one level above `tests/`. Run `pytest` from this folder (`oracle-stream/`), which is also the pytest root.
 
@@ -1962,6 +1968,132 @@ Every copy runs the API **and** the stream loop, so scaling the Deployment scale
 - Redpanda keeps topic data in an `emptyDir`. A replaced Redpanda pod loses its topics: run `make k8s-topics`, then `kubectl rollout restart deployment/duration-service`.
 - Rolling out a new image restarts pods one by one and Kafka reassigns partitions each time. Some rides can be scored twice (at-least-once), so consumers of `predictions` should de-duplicate on `ride_id`.
 
+### CI/CD with GitHub Actions
+
+One workflow, `.github/workflows/ci.yml`, runs on every push to `main` and on every pull request.
+
+**Where the file must be:** GitHub only reads workflows from `.github/workflows/` in the **repository root** (`mlops-handson/`). A `.github` folder inside `oracle-stream/` is ignored, so nothing shows up in the Actions tab. From the repo root: `git mv oracle-stream/.github .github`.
+
+| Job | What it does |
+|---|---|
+| `python` | `ruff` over every `.py` file in the repo: syntax errors and undefined names (notebooks are skipped) |
+| `stream` | In `oracle-stream/`: `black --check`, `isort --check`, `pylint --fail-under=8` and `pytest` on `service.py` (the same checks as `tests/run_checks.sh`, without the docker stack) |
+| `docker` | Builds two images in a matrix: `duration-service` (`oracle-stream/`) and `duration-prediction` (`deployment/web-service/`). Runs only after `python` and `stream` pass. On a **push to `main`** it also pushes them to GitHub Container Registry, tagged `<date>-<time>-<run number>` and `latest` |
+| `terraform` | In `oracle-stream/terraform/`: `terraform fmt -check`, `init -backend=false` and `validate`. Needs no cloud login |
+
+`SKLEARN_VERSION` and `MLFLOW_VERSION` are set at the top of the workflow. Keep them equal to `.env`: the model must be loaded with the versions that trained it.
+
+**How to see it:** GitHub repository, **Actions** tab, workflow "Stream CI". Each commit shows a green tick or a red cross. Click the run, then a job, then a step to read its log. The images appear under your profile, **Packages**.
+
+**After the first push to `main`:** set both packages (`duration-service`, `duration-prediction`) to **Public** (Packages, the package, Package settings, Change visibility). The VM pulls `duration-service` without a login, which only works for a public package.
+
+**What "CD" means here:** the pipeline *publishes* the images. It does not deploy them. Deployment to the VM is a manual command (`redeploy`, below). Deploying from CI needs Google Cloud credentials stored safely in GitHub (Workload Identity Federation), which is a later step.
+
+### Deploying to Google Cloud with Terraform
+
+**Why Google Cloud:** Oracle's free tier had no capacity. A new Google Cloud account gets a $300 credit for 90 days (a payment method is required, and nothing is charged unless you upgrade the account). The always-free VM is an `e2-micro` with about 1 GB of RAM in US regions, which is too small for Redpanda plus the service, so the default here is `e2-medium` (4 GB) in `asia-south1`, paid from the credit. Run `terraform destroy` when you stop: the VM and its disk are what use the credit.
+
+**Status:** the files are in `oracle-stream/terraform/`. The first `terraform apply` is still open (see the tracker).
+
+| File | What it does |
+|---|---|
+| `versions.tf` | Terraform and Google provider versions, and the project/region |
+| `variables.tf` | Inputs: `project_id` and `run_id` are required, the rest has defaults (machine type, disk size, image, model paths) |
+| `main.tf` | Enables the APIs, creates the bucket, a service account that can only read that bucket, a firewall rule, and the VM |
+| `startup.sh.tftpl` | The script the VM runs at boot (below) |
+| `outputs.tf` | Prints the commands you need: `upload_model`, `tunnel`, `startup_log`, `redeploy` |
+| `terraform.tfvars.example` | Copy to `terraform.tfvars` (git-ignored) and fill in |
+
+**What Terraform creates:**
+
+| Resource | Name | Purpose |
+|---|---|---|
+| Storage bucket | `<project-id>-duration-model` | Holds `mlflow.db` and the model files. This replaces the `hostPath` / volume shortcut |
+| Service account | `duration-vm` | The identity the VM runs as. It may only read that bucket |
+| Firewall rule | `duration-allow-iap-ssh` | Allows SSH only from Google's Identity-Aware Proxy range. Port 9696 is **not** opened |
+| VM | `duration-stream` | Debian 12, `e2-medium`, 30 GB disk, public IP only for outbound downloads |
+
+**What the VM does at boot** (`startup.sh.tftpl`, runs again on every boot):
+
+1. Installs Docker (with the compose plugin) and git.
+2. Clones this repository into `/opt/mlops-handson` (it must be public, and what is on GitHub is what runs, not what is on your Mac).
+3. Copies `mlflow.db` and the model files from the bucket to the **same absolute paths** as on your Mac, because MLflow stores absolute paths. If the model is not in the bucket yet, it stops with the message "model not uploaded yet".
+4. Writes the same `.env` the compose file reads.
+5. Pulls the image CI built from GHCR (or builds it from the Dockerfile if it is not there) and runs `docker compose up -d` with your unchanged `docker-compose.yml`.
+
+#### One-time setup on your Mac
+
+```bash
+brew install --cask google-cloud-sdk
+brew tap hashicorp/tap && brew install hashicorp/tap/terraform
+
+gcloud auth login
+gcloud config set project PROJECT_ID          # the project ID, not its name
+gcloud auth application-default login         # Terraform uses this login
+gcloud billing projects describe PROJECT_ID   # must show billingEnabled: true
+gcloud services enable serviceusage.googleapis.com cloudresourcemanager.googleapis.com \
+  compute.googleapis.com iap.googleapis.com storage.googleapis.com
+```
+
+There is nothing to "enable" for Terraform inside Google Cloud. Terraform is a program on your Mac that uses your login. Google Cloud only needs a project with billing linked and the APIs switched on.
+
+#### Create the VM
+
+You do not create the VM in the console. Terraform does it:
+
+```bash
+cd oracle-stream/terraform
+cp terraform.tfvars.example terraform.tfvars   # set project_id and run_id
+terraform init
+terraform plan        # read it: what will be created
+terraform apply       # type yes
+```
+
+Afterwards the VM is listed under Console, Compute Engine, VM instances. Its startup script will say "model not uploaded yet". That is expected.
+
+#### Upload the model
+
+Run from the repository root `mlops-handson/`:
+
+```bash
+BUCKET=PROJECT_ID-duration-model
+ls -lh experiment/mlflow.db && du -sh hands-on1/mlruns     # both must exist; the second is what uploads
+gcloud storage cp experiment/mlflow.db gs://$BUCKET/experiment/mlflow.db
+gcloud storage rsync --recursive hands-on1/mlruns gs://$BUCKET/mlruns
+gcloud storage ls -r gs://$BUCKET/ | head -30              # expect experiment/mlflow.db and mlruns/.../models/m-.../artifacts/MLmodel
+```
+
+`terraform output -raw upload_model` prints the same two upload commands with the bucket name filled in. The bucket exists only after `terraform apply`, so a `BucketNotFound` error means the apply has not run.
+
+#### Connect to the VM
+
+The VM has no open ports. You reach it through Google's Identity-Aware Proxy (IAP), using the commands Terraform prints:
+
+```bash
+cd oracle-stream/terraform
+terraform output -raw redeploy       # run the printed command: re-runs the startup script (use after uploading the model or pushing a new image)
+terraform output -raw startup_log    # run it: what the startup script did
+terraform output -raw tunnel         # run it and LEAVE IT OPEN, then open http://localhost:9696/health on your Mac
+```
+
+For a shell on the VM itself:
+
+```bash
+gcloud compute ssh duration-stream --zone asia-south1-a --project PROJECT_ID --tunnel-through-iap
+sudo docker ps
+cd /opt/mlops-handson/oracle-stream && sudo docker compose logs service --tail 50
+```
+
+The first `gcloud compute ssh` offers to create an SSH key; Enter for no passphrase is fine. If it fails with an IAP error (4033), give your account the role **IAP-secured Tunnel User**.
+
+#### Stop it
+
+```bash
+terraform destroy     # deletes the VM, bucket (with the uploaded model) and firewall rule; your Mac copy stays
+```
+
+**Limits:** Terraform keeps its state in a local file for now (never commit `*.tfstate` or `terraform.tfvars`; commit `.terraform.lock.hcl`). One VM is not high availability. The model paths on the VM copy your Mac's `/Users/...` paths, which is a shortcut; a production setup bakes the model into the image or reads it from object storage. `e2-medium` leaves little headroom for Redpanda (1.5 GB) plus the service (1 GB); use `machine_type = "e2-standard-2"` if it runs out of memory.
+
 ### Streaming stack for Oracle Cloud (Always Free)
 
 A separate project folder, `oracle-stream/`, holds a production-style version of the same idea for a small cloud VM: Redpanda, Postgres, Grafana, a scorer that writes per-minute metrics to Postgres, and a Docker Compose file. It is documented in a step-by-step guide and has its own pytest suite. Its differences from `service.py`:
@@ -1970,16 +2102,17 @@ A separate project folder, `oracle-stream/`, holds a production-style version of
 - A pinned scikit-learn version is enforced at build time and checked at load time.
 - Metrics are stored as per-minute sums in Postgres, so repeated upserts stay correct.
 
-**Status:** written and unit-tested, not deployed. Oracle's free Arm shape (`VM.Standard.A1.Flex`) had no capacity in the home region, and the small x86 `VM.Standard.E2.1.Micro` (1 GB RAM) is too small for Redpanda, Postgres, Grafana and the scorer together. The stack runs on the laptop with Docker Compose in the meantime.
+**Status:** written and unit-tested, not deployed. Oracle's free Arm shape (`VM.Standard.A1.Flex`) had no capacity in the home region, and the small x86 `VM.Standard.E2.1.Micro` (1 GB RAM) is too small for Redpanda, Postgres, Grafana and the scorer together. The stack runs on the laptop with Docker Compose in the meantime. The deployment target has since moved to Google Cloud (see above).
 
 ### Next steps
 
 1. Finish the first real run on Compose: `/health` shows `streaming: true`, then `make predict`, `make send`, `make results` and a clean `make checks`.
-2. First run on Kubernetes: put `k8s/topics.yaml` in place, `make k8s-up`, then `make k8s-lb`, `make k8s-group` and `make k8s-scale N=1`.
-3. A producer that replays NYC TLC rides into `rides` (today `make send` sends one ride, `make k8s-send` sends 30 identical ones).
-4. Per-minute metrics in Postgres and Grafana panels (reuse the monitoring stack above). The test graph is only a first try: a production dashboard needs a saved JSON file, volumes for Grafana and Postgres, and real credentials.
-5. CI with GitHub Actions: run the pytest suite and the code-quality checks, and build the image, on every push. The old workflow in `.github/` builds the old image and will fail until it is replaced.
-6. Oracle deployment: the container then has no MLflow server, so the model has to come from an exported file (see the Oracle stack above).
+2. First run on Kubernetes: `make k8s-up`, then `make k8s-lb`, `make k8s-group` and `make k8s-scale N=1`.
+3. CI: move `ci.yml` to `.github/workflows/` in the repo root, push, and fix whatever is red in the Actions tab. Set the two GHCR packages to Public.
+4. Google Cloud: `terraform apply`, upload the model, check `/health` through the tunnel, then `terraform destroy`.
+5. A producer that replays NYC TLC rides into `rides` (today `make send` sends one ride, `make k8s-send` sends 30 identical ones).
+6. Per-minute metrics in Postgres and Grafana panels (reuse the monitoring stack above). The test graph is only a first try: a production dashboard needs a saved JSON file, volumes for Grafana and Postgres, and real credentials.
+7. Deploy from CI instead of the manual `redeploy` command (Workload Identity Federation), and keep the Terraform state in a bucket instead of a local file.
 
 ### Troubleshooting (streaming service)
 
@@ -2013,6 +2146,19 @@ A separate project folder, `oracle-stream/`, holds a production-style version of
 | Pods stay in `Init:0/1` | The topics do not exist yet. `kubectl logs job/create-topics`, and check that `k8s/topics.yaml` was applied |
 | `RESTARTS` keeps growing on the service pods | The liveness probe fails because `/health` says `streaming: false`. `kubectl logs <pod> --previous` shows why (model load or Kafka) |
 | Pods `Pending` with `Insufficient memory` | Docker Desktop has too little memory. Raise it, or `make k8s-scale N=2` |
+| The Actions tab shows no runs | The workflow is not in the repo root. It must be `.github/workflows/ci.yml` in `mlops-handson/`, not `oracle-stream/.github`. `git mv oracle-stream/.github .github`, commit, push |
+| `Invalid workflow file`, `unknown job`, or no run at all | A YAML typo. The ones seen here: `jobs:` (not `job:`), `include:` (not `inculde:`), `needs: [python, stream]` must name jobs that exist, `cache-from` (not `cache-form`), and no spaces in `cache-to: type=gha,mode=max,scope=...`. The failed run names the line |
+| The `stream` job fails with `No matching distribution found for sckit-learn` | Typo in the package name: `scikit-learn` |
+| The `terraform` job fails on `fmt` | Run `terraform fmt -recursive` in `oracle-stream/terraform/` and commit. It also fails if that folder is not in the repo |
+| The `docker` job cannot push (`permission_denied`) | Pushing happens only on a push to `main`, and the job needs `permissions: packages: write`. Pull requests build but do not push |
+| The VM cannot pull the image (`unauthorized`) | The GHCR package is private. Packages, the package, Package settings, Change visibility, Public. Until then the VM builds the image from the Dockerfile |
+| `terraform apply`: `Billing must be enabled` | The trial billing account is not linked to the project. Check `gcloud billing projects describe PROJECT_ID` |
+| `terraform apply`: `API has not been used` or `SERVICE_DISABLED` | Run the `gcloud services enable ...` command from the setup and wait a minute |
+| `BucketNotFound` or `404` when uploading the model | `terraform apply` has not created the bucket yet, or the name is wrong. It is `<project-id>-duration-model` |
+| `403 AccessDenied` from `gcloud` | Wrong account or project. `gcloud auth list` and `gcloud config get project` |
+| `startup_log` says "model not uploaded yet" | Upload the model (see above), then run the `redeploy` command |
+| `gcloud compute ssh` fails with IAP error 4033 or "failed to connect to backend" | Add the role IAP-secured Tunnel User to your account. Check that the firewall rule `duration-allow-iap-ssh` exists and the VM has the tag `duration-vm` |
+| The tunnel is open but `localhost:9696/health` does not answer | The stack is still starting (the first boot installs Docker and pulls images, 3 to 5 minutes), or the model failed to load. Read `startup_log`, then `sudo docker compose logs service` on the VM |
 | Stream runs twice | uvicorn was started with more than one worker. Use one |
 | `git add` or `git push` does not pick up a renamed `Service.py` | git on macOS does not see case-only renames. Run `git mv Service.py service_tmp.py && git mv service_tmp.py service.py`, then commit |
 | `ModuleNotFoundError: confluent_kafka` | `pipenv install confluent-kafka`. It is imported only when the stream starts, so `STREAM=0` runs without it |
@@ -2129,4 +2275,19 @@ Python 3.10+, `venv`, and Docker (for the web service) installed.
     cd oracle-stream
     make k8s-up
     make k8s-lb && make k8s-send && make k8s-group
+    ```
+
+19. Run the CI checks locally before you push (same commands as the workflow):
+    ```bash
+    ruff check --select E9,F63,F7,F82 --extend-exclude '*.ipynb' .
+    cd oracle-stream && black --check service.py && isort --profile black --check service.py && pylint --fail-under=8 service.py && pytest -v
+    cd terraform && terraform fmt -check -recursive
+    ```
+
+20. Deploy to Google Cloud (account, `gcloud` login and `terraform.tfvars` done, see "Deploying to Google Cloud with Terraform"):
+    ```bash
+    cd oracle-stream/terraform
+    terraform init && terraform apply
+    terraform output -raw upload_model      # run the two printed commands from the repo root
+    terraform output -raw redeploy          # run the printed command, then open the tunnel
     ```
