@@ -1,50 +1,58 @@
 #!/bin/bash
-# Runs as root on every boot. Safe to run again: this is also how a new image is deployed.
-# Terraform fills in the values written in curly braces before the VM sees this file.
+# Runs as root on every boot. Safe to run again: this is also how manifest changes are deployed.
+# Terraform fills in the values before the VM sees this file.
 
 set -euxo pipefail
 
-APP_DIR=/opt/mlopd-handson
+APP_DIR=/opt/mlops-handson
+export KUBECONFIG=/etc/rancher/k3s/k3s.yaml
 
-# 1. Docker with the compose plugin, and git
-if ! command -v docker >/dev/null; then
-    crul -fsSL http://get.docker.com | sh
+# 1. k3s: a single-node Kubernetes with kubectl included. Traefik is not needed:
+#    the Service in k8s/service.yaml is a LoadBalancer on port 9696, which k3s publishes on the node.
+if ! command -v k3s >/dev/null; then
+    curl -sfL https://get.k3s.io | INSTALL_K3S_EXEC="server --disable traefik --write-kubeconfig-mode 644" sh -
 fi
 command -v git >/dev/null || apt-get install -y git
 
-# 2. The code: docker-compose.yml and the Dockerfile come from the repo, unchanged
-if [ -d "$APP_DIR/.git"]; then
-    git -C "$APP_DIR" Pull -ff-only
+for i in $(seq 1 60); do
+    k3s kubectl get nodes >/dev/null 2>&1 && break
+    sleep 3
+done
+k3s kubectl wait --for=condition=Ready node --all --timeout=180s
+
+# 2. The manifests come from the repo, unchanged
+if [ -d "$APP_DIR/.git" ]; then
+    git -C "$APP_DIR" pull --ff-only
 else
     git clone --branch "${repo_ref}" "${repo_url}" "$APP_DIR"
 fi
 
-
 # 3. The model, copied from the bucket to the SAME absolute paths as on the Mac
+#    (the hostPath volumes in k8s/service.yaml point at these folders)
 mkdir -p "${mlflow_dir}" "${mlflow_artifacts_dir}"
 gcloud storage rsync --recursive "gs://${bucket}/experiment" "${mlflow_dir}" || true
-gcloud storage rsync --recursive "gs://${bucket}/experiment" "${mlflow_artifacts_dir}" || true
+gcloud storage rsync --recursive "gs://${bucket}/mlruns" "${mlflow_artifacts_dir}" || true
 if [ ! -f "${mlflow_dir}/mlflow.db" ]; then
     echo "model not uploaded yet: run the upload_model commands, then re-run this script (see the redeploy output)"
     exit 0
 fi
 
+# 4. Fill in the placeholders, as `make k8s-up` does on the Mac.
+#    imagePullPolicy becomes Always: the image comes from GHCR here, not from a local build.
+cd "$APP_DIR/oracle-stream"
+sed -e "s|__IMAGE__|${image}|" \
+    -e "s|__RUN_ID__|${run_id}|" \
+    -e "s|__MODEL_ARTIFACT__|${model_artifact}|" \
+    -e "s|__MLFLOW_DIR__|${mlflow_dir}|g" \
+    -e "s|__MLFLOW_ARTIFACTS_DIR__|${mlflow_artifacts_dir}|g" \
+    -e "s|imagePullPolicy: IfNotPresent.*|imagePullPolicy: Always|" \
+    k8s/service.yaml > /tmp/service.yaml
 
-# 4. The same .env the compose file reads on the Mac
-cat > "$APP_DIR/orcale-stream/.env" <<EDF
-SKLEARN_VERSION=${sklearn_version}
-MLFLOW_VERSION=${mlflow_version}
-RUN_ID=${run_id}
-MODEL_ARTIFACT=${model_artifact}
-MLFLOW_DIR=${mlflow_dir}
-MLFLOW_ARTIFACTS_DIR=${mlflow_artifacts_dir}
-IMAGE_TAG=latest
-EDF
-
-# 5. Use the image CI built. If it is not in GHCR yet, compose builds it from the Dockerfile.
-docker pull "${image}" && docker tag "${image}" duration-service:latest || echo "image not pulled, compose will build it"
-
-
-cd "$APP_DIR/orcale-stream"
-docker compose up -d
-docker compose ps
+# 5. Apply. Redpanda keeps its data in an emptyDir, so after a reboot it starts empty:
+#    delete the finished topics Job so that it runs again.
+k3s kubectl apply -f k8s/redpanda.yaml
+k3s kubectl delete job create-topics --ignore-not-found
+k3s kubectl apply -f k8s/topics.yaml
+k3s kubectl apply -f /tmp/service.yaml
+k3s kubectl rollout status deployment/duration-service --timeout=300s || echo "service not Ready yet: k3s kubectl describe pods"
+k3s kubectl get pods -o wide

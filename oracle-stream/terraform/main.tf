@@ -33,7 +33,7 @@ resource "google_storage_bucket_iam_member" "vm_reads_model" {
 }
 
 # SSH only through Identity-Aware Proxy (Google's own range). Port 9696 is not opened at all:
-# the compose file binds it to 127.0.0.1, and you reach it through an SSH tunnel.
+# the cluster publishes the Service on the VM itself, and you reach it through an SSH tunnel.
 resource "google_compute_firewall" "iap_ssh" {
   name          = "duration-allow-iap-ssh"
   network       = "default"
@@ -53,6 +53,13 @@ resource "google_compute_instance" "stream" {
   name         = "duration-stream"
   machine_type = var.machine_type
   tags         = ["duration-vm"]
+
+  allow_stopping_for_update = true
+
+  # OS Login: SSH access follows IAM roles, which is how the CD job gets in (see deploy.tf)
+  metadata = {
+    enable-oslogin = "TRUE"
+  }
 
   boot_disk {
     initialize_params {

@@ -15,15 +15,15 @@ variable "region" {
 }
 
 variable "zone" {
-  description = "RZone for the VM"
+  description = "Zone for the VM"
   type        = string
   default     = "asia-south1-a"
 }
 
 variable "machine_type" {
-  description = "e2-medium (4 GB) is the smallest that fits Redpanda plus the service. The free-tier e2-micro (1 GB) does not."
+  description = "e2-standard-2 (8 GB): k3s (about 0.6 GB), Redpanda (up to 1.5 GB) and 3 service pods fit, with room for a rolling update. e2-medium (4 GB) is too tight."
   type        = string
-  default     = "e2-medium"
+  default     = "e2-standard-2"
 }
 
 variable "disk_gb" {
@@ -33,7 +33,7 @@ variable "disk_gb" {
 }
 
 variable "repo_url" {
-  description = "Repository the VM clones for docker-compose.yml and the Dockerfile (must be public)"
+  description = "Repository the VM clones for the k8s/ manifests (must be public)"
   type        = string
   default     = "https://github.com/Deepak-dey/mlops-handson.git"
 }

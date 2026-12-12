@@ -27,6 +27,16 @@ output "startup_log" {
 }
 
 output "redeploy" {
-  description = "Pull the newest image and restart the stack without recreating the VM"
+  description = "Pull the repo again and re-apply the manifests without recreating the VM"
   value       = "gcloud compute ssh ${google_compute_instance.stream.name} --zone ${var.zone} --project ${var.project_id} --tunnel-through-iap --command 'sudo google_metadata_script_runner startup'"
+}
+
+output "pods" {
+  description = "Pods on the VM's cluster"
+  value       = "gcloud compute ssh ${google_compute_instance.stream.name} --zone ${var.zone} --project ${var.project_id} --tunnel-through-iap --command 'sudo k3s kubectl get pods -o wide'"
+}
+
+output "partitions" {
+  description = "Which pod owns which partition of the rides topic"
+  value       = "gcloud compute ssh ${google_compute_instance.stream.name} --zone ${var.zone} --project ${var.project_id} --tunnel-through-iap --command 'sudo k3s kubectl exec deploy/redpanda -- rpk group describe duration-scorer'"
 }
