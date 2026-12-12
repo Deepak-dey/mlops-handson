@@ -28,8 +28,9 @@ resource "google_iam_workload_identity_pool_provider" "github" {
   workload_identity_pool_provider_id = "github-provider"
   display_name                       = "GitHub OIDC"
 
-  
 
+
+  # Only this repository, and only runs on the main branch.
   attribute_condition = "assertion.repository == \"${var.github_repo}\" && assertion.ref == \"refs/heads/main\""
 
   attribute_mapping = {
