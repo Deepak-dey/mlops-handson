@@ -83,19 +83,21 @@ Applying AI to optimize system operations and infrastructure.
 - [ ] Phase 1: `/health` shows `streaming: true`, then `make predict`, `make send` and `make results` work, then `make checks` is clean
 - [x] Phase 1: Kubernetes manifests for the stream stack in `k8s/` (`redpanda.yaml`, `topics.yaml`, `service.yaml`: 3 copies of `service` behind one `LoadBalancer` Service) and `k8s-*` Makefile targets
 - [x] Phase 1: `k8s/topics.yaml` fixed (waits with `rpk topic list`, not `rpk cluster health`), first `make k8s-up` on Docker Desktop: Redpanda and the 3 `service` pods Ready, topics created
-- [ ] Phase 1: Check HTTP balancing (`make k8s-lb`) and the partition split (`make k8s-group`, `make k8s-scale N=1`) and keep the output
+- [x] Phase 1: Load balancing checked on the cluster: 30 `/predict` calls counted per pod, 30 rides on `rides` scored into `predictions`, and the partition split read with `rpk group describe duration-scorer` (same commands on Docker Desktop: `make k8s-lb`, `make k8s-group`, `make k8s-scale N=1`)
 - [x] Phase 1: Dropped Oracle Cloud (no free Arm capacity); Google Cloud account with the $300 trial credit created
 - [x] Phase 1: Terraform files for Google Cloud in `oracle-stream/terraform/` (bucket, service account, firewall, VM with a startup script that runs the compose stack)
 - [x] Phase 1: Used the default Google Cloud project ("My First Project"), logged in with `gcloud`, enabled the APIs, ran `terraform apply`: VM `duration-stream`, bucket, service account and firewall rule created
-- [ ] Phase 1: Model uploaded to the bucket, `redeploy`, `/health` shows `streaming: true` on the VM through the IAP tunnel, then pause the VM or `terraform destroy`
+- [x] Phase 1: Model uploaded to the bucket, `redeploy` run, and the service tested on the Google Cloud VM (k3s): `/health` with `streaming: true`, `/predict` (integer and float zone ids, `422` on bad input) and the stream `rides` to `predictions`
 - [x] Phase 1: Ran the Grafana of the monitoring stack and built a test graph by hand (exploration only, not a production dashboard)
 - [ ] Phase 1: Production Grafana dashboard on the metrics table, saved as JSON in `dashboards/` and not only built in the UI
 - [x] Phase 1: GitHub Actions workflow `ci.yml` (python check, stream tests, Docker build and GHCR push for two images, Terraform validate) moved to `.github/workflows/` in the repo root, so it runs and shows in the Actions tab
 - [x] Phase 1: Fixed what the first CI runs found: six typos in `ci.yml`, `service.py` not formatted with `black`, and `tests/conftest.py` loading `Service.py` (capital S) while the file is `service.py`
-- [ ] Phase 1: First all-green CI run, both GHCR packages (`duration-service`, `duration-prediction`) set to Public
+- [x] Phase 1: CI green (`terraform` and `k8s` jobs checked after the `terraform fmt` fix)
+- [x] Phase 1: `duration-service` package is Public: the VM pulled the image from GHCR without a login
 - [x] Phase 1: Deployment target changed from Docker Compose on the VM to Kubernetes: the VM runs k3s and applies the same `oracle-stream/k8s/` manifests as Docker Desktop (`e2-standard-2`)
 - [x] Phase 1: CD written: the `deploy` job in `ci.yml` does a rolling update with `kubectl set image` and `rollout status` over an IAP SSH session; `deploy.tf` gives it keyless access (Workload Identity Federation). The `k8s` CI job validates the manifests
-- [ ] Phase 1: CD switched on: `terraform apply` (the VM is replaced), model uploaded, three GitHub Variables set, a push to `main` rolls the new image out and `terraform output -raw pods` shows the new pods
+- [ ] Phase 1: CD switched on: the first deploy was done by hand with the `redeploy` command. The `deploy` job itself still needs the three GitHub Variables (`terraform output github_variables`) and a push to `main` while a VM exists, then `terraform output -raw pods` shows the new pods
+- [x] Phase 1: All Google Cloud resources destroyed after the test (`gcloud compute instances list`, `disks list` and `storage buckets list` all empty), so nothing is billed
 - [ ] Phase 2: Core LLM pipeline implementation
 - [ ] Phase 3: Telemetry and log collection setup
 
@@ -1925,7 +1927,7 @@ make checks            # afterwards
 
 The same stack on a local Kubernetes cluster (Docker Desktop), with **3 copies** of `service` behind one Service. `service.py`, the Dockerfile and the tests are unchanged.
 
-**Status:** written and checked for YAML syntax only. The first run on a cluster is still open (see the tracker).
+**Status:** ran on Docker Desktop Kubernetes (Redpanda and 3 service pods Ready), and the same manifests ran on a Google Cloud VM with k3s (see "Deploying to Google Cloud with Terraform").
 
 | File | What it does |
 |---|---|
@@ -2014,7 +2016,7 @@ Lesson: run the CI commands locally before you push (How to Run, step 19), and k
 
 **Why Kubernetes on one VM:** the manifests in `oracle-stream/k8s/` are the deployment. The VM runs **k3s**, a single-node Kubernetes, and applies exactly those files, so the cloud run matches the Docker Desktop run (3 replicas, probes, Service load balancing, the topics Job). The managed alternative is GKE: Google runs the control plane and you get several nodes, at the cost of a cluster fee plus the nodes, more Terraform, and a model that must reach the nodes some other way than `hostPath`. k3s keeps the cost and the change small, and it is the honest answer to "why not GKE" in an interview.
 
-**Status:** `terraform apply` has run once from the Mac, so the VM, bucket, service account and firewall rule exist. Uploading the model and testing `/health` through the tunnel are still open (see the tracker).
+**Status:** ran end to end. `terraform apply` created the VM, bucket and firewall rule, the model was uploaded, the VM booted k3s and applied the `k8s/` manifests, and the service was tested on it (see "Test the deployment"). Everything was then destroyed with `terraform destroy`, so nothing runs now and nothing is billed. The `deploy` CD job has not run yet.
 
 | File | What it does |
 |---|---|
@@ -2097,11 +2099,11 @@ The VM has no open ports. You reach it through Google's Identity-Aware Proxy (IA
 
 ```bash
 cd oracle-stream/terraform
-terraform output -raw redeploy       # run the printed command: pulls the repo again and re-applies the manifests (use after uploading the model or changing k8s/)
-terraform output -raw startup_log    # run it: what the startup script did
-terraform output -raw tunnel         # run it and LEAVE IT OPEN, then open http://localhost:9696/health on your Mac
-terraform output -raw pods           # run it: kubectl get pods -o wide on the VM
-terraform output -raw partitions     # run it: which pod owns which partition of `rides`
+eval "$(terraform output -raw redeploy)"     # pulls the repo again and re-applies the manifests (use after uploading the model or changing k8s/)
+eval "$(terraform output -raw startup_log)"  # what the startup script did
+eval "$(terraform output -raw tunnel)"       # LEAVE IT OPEN (second terminal), then open http://localhost:9696/health on your Mac
+eval "$(terraform output -raw pods)"         # kubectl get pods -o wide on the VM
+eval "$(terraform output -raw partitions)"   # which pod owns which partition of `rides`
 ```
 
 For a shell on the VM itself:
@@ -2112,7 +2114,37 @@ sudo k3s kubectl get pods -o wide
 sudo k3s kubectl logs deploy/duration-service --tail 50      # or: sudo k3s kubectl describe pods
 ```
 
-The first `gcloud compute ssh` offers to create an SSH key; Enter for no passphrase is fine. If it fails with an IAP error (4033), give your account the role **IAP-secured Tunnel User**.
+Use `eval "$(terraform output -raw ...)"` and not `$(...)`: the printed commands contain quotes, and without `eval` the shell splits them and `gcloud` reports `unrecognized arguments`. The first `gcloud compute ssh` offers to create an SSH key; press Enter at both passphrase prompts without typing anything (or create it once with `ssh-keygen -t rsa -b 3072 -f ~/.ssh/google_compute_engine -N ""`). If it fails with an IAP error (4033), give your account the role **IAP-secured Tunnel User**.
+
+#### Test the deployment
+
+Run these **on the VM**, in the shell opened with `gcloud compute ssh` above (the prompt shows the VM's name). They do not need the tunnel. Do not run them in Cloud Shell or on your Mac without the tunnel: `localhost:9696` is only the service on the VM.
+
+```bash
+k="sudo k3s kubectl"
+
+# the API
+curl -s localhost:9696/health                                   # "streaming": true
+curl -s -X POST localhost:9696/predict -H 'Content-Type: application/json' \
+  -d '{"PULocationID": 43, "DOLocationID": 151, "trip_distance": 1.2}'   # {"duration": ...}
+curl -s -X POST localhost:9696/predict -H 'Content-Type: application/json' \
+  -d '{"PULocationID": 43.0, "DOLocationID": 151.0, "trip_distance": 1.2}' # same number: int() in prepare_features
+curl -s -o /dev/null -w "%{http_code}\n" -X POST localhost:9696/predict \
+  -H 'Content-Type: application/json' -d '{"PULocationID": 43}'               # 422
+
+# HTTP load balancing: 30 calls, then the count per pod
+for i in $(seq 1 30); do curl -s -o /dev/null -X POST localhost:9696/predict -H 'Content-Type: application/json' \
+  -d '{"PULocationID": 43, "DOLocationID": 151, "trip_distance": 1.2}'; done
+for p in $($k get pods -l app=duration-service -o name); do echo "$p  $($k logs $p | grep -c 'POST /predict')"; done
+
+# the stream: 30 rides in, 30 predictions out, and who owns which partition
+$k exec deploy/redpanda -- sh -c 'for i in $(seq 1 30); do echo "{\"ride_id\":\"r$i\",\"PULocationID\":43,\"DOLocationID\":151,\"trip_distance\":1.2}" | rpk topic produce rides; done'
+sleep 5
+$k exec deploy/redpanda -- rpk topic describe predictions -p     # HIGH-WATERMARK adds up to 30
+$k exec deploy/redpanda -- rpk group describe duration-scorer    # one partition per pod
+```
+
+What to expect: the 30 HTTP calls are spread over the three pods (not exactly equal, because every new connection picks a pod); the 3 partitions of `rides` are split one per pod; a prediction for a ride equals what `/predict` returns for the same input. `scale` to one pod (`$k scale deployment/duration-service --replicas=1`) and the partitions move to it.
 
 #### Pause or delete it
 
@@ -2262,7 +2294,13 @@ A separate project folder, `oracle-stream/`, holds a production-style version of
 | `deploy` fails at `rollout status` and the log says `rolled back` | The new pods never became Ready, so Kubernetes kept the old ones. On the VM run `sudo k3s kubectl describe pods` and `sudo k3s kubectl logs deploy/duration-service`. Usual causes: the image tag does not exist in GHCR (the `docker` job did not push it), a private package, or the model failed to load |
 | The `k8s` CI job fails | `kubeconform` found a field Kubernetes does not know, usually a typo in indentation or a key in `k8s/*.yaml`. The log names the file and path. Fix it and also run `make k8s-up` locally |
 | `startup_log` shows `k3s: command not found` or the k3s installer failed | The VM could not reach `get.k3s.io`. It needs the public IP (`access_config`); run the `redeploy` command again |
-| Stream runs twice | uvicorn was started with more than one worker. Use one |
+| `gcloud compute ssh`: `unrecognized arguments: google_metadata_script_runner startup'` | The printed command was run with `$(...)`, which loses its quotes. Use `eval "$(terraform output -raw redeploy)"` |
+| `Passphrases do not match` while `gcloud` creates the SSH key | Something was typed at the prompts. Press Enter at both without typing, or create the key with `ssh-keygen -t rsa -b 3072 -f ~/.ssh/google_compute_engine -N ""` |
+| `curl localhost:9696` prints nothing, or `get: command not found` after `$k get pods` | The commands ran in the wrong shell (Google Cloud Shell or your Mac), and `-s` hid the connection error. `localhost:9696` is the service only on the VM, or on your Mac while the tunnel is open. `$k` must be set in the same shell: `k="sudo k3s kubectl"` |
+| `terraform destroy` says `No changes. No objects need to be destroyed` but the VM still exists | It ran in the wrong folder. The state file is in `oracle-stream/terraform/`. `cd` there and run it again |
+| `gcloud iam service-accounts delete`: `PERMISSION_DENIED ... or it may not exist` | Google returns this for an account that does not exist. `gcloud iam service-accounts list` shows what exists. A service account costs nothing |
+| The `terraform` CI job fails with `exited with code 3` | `terraform fmt -check` found a badly formatted file (for example stray blank lines). Run `terraform fmt -recursive` in `oracle-stream/terraform/` and commit |
+| Stream runs twice || Stream runs twice | uvicorn was started with more than one worker. Use one |
 | `git add` or `git push` does not pick up a renamed `Service.py` | git on macOS does not see case-only renames. Run `git mv Service.py service_tmp.py && git mv service_tmp.py service.py`, then commit |
 | `ModuleNotFoundError: confluent_kafka` | `pipenv install confluent-kafka`. It is imported only when the stream starts, so `STREAM=0` runs without it |
 
@@ -2402,3 +2440,5 @@ Python 3.10+, `venv`, and Docker (for the web service) installed.
     ```
 
 22. Switch CD on (once): `terraform apply` in `oracle-stream/terraform/` (the VM is replaced and boots k3s), upload the model, then add the three variables from `terraform output github_variables` as GitHub **Variables**. After that every push to `main` that passes CI rolls the new image out with `kubectl set image` and waits for the pods to become Ready.
+
+23. Test the deployment on the VM (after step 20, with the model uploaded and the pods `1/1 Running`): open a shell with `gcloud compute ssh duration-stream --zone asia-south1-a --project PROJECT_ID --tunnel-through-iap` and run the commands in "Test the deployment". Then delete everything: `cd oracle-stream/terraform && terraform destroy`, and check that `gcloud compute instances list` prints `Listed 0 items`.
